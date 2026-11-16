@@ -22,7 +22,7 @@ func main() {
 }
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: brockchain wallet create|address | transfer | demo | mine-demo")
+		return errors.New("usage: brockchain wallet create|address | transfer | demo | mine-demo | fork-demo")
 	}
 	switch args[0] {
 	case "wallet":
@@ -100,6 +100,8 @@ func run(args []string) error {
 		return demo()
 	case "mine-demo":
 		return miningDemo()
+	case "fork-demo":
+		return forkDemo()
 	}
 	return errors.New("unknown command")
 }

@@ -84,12 +84,14 @@ We will implement the protocol rules ourselves and use standard cryptographic pr
 
 ### 4. Add branches and persistence
 
-- [ ] Persist blocks indexed by hash and parent.
-- [ ] Preserve competing valid branches.
-- [ ] Implement greatest-chainwork valid branch selection and keep-current-tip tie behavior.
-- [ ] Rebuild state when switching branches.
-- [ ] Reconsider displaced transactions for the pending pool.
-- [ ] Restore and validate persisted history on restart.
+- [x] Persist blocks indexed by hash and parent.
+- [x] Preserve competing valid branches.
+- [x] Implement greatest-chainwork valid branch selection and keep-current-tip tie behavior.
+- [x] Rebuild state when switching branches.
+- [x] Reconsider displaced transactions for the pending pool.
+- [x] Restore and validate persisted history on restart.
+
+**Status:** Complete. `chain.Store` retains parent-linked branches, selects strictly greater accumulated work, recovers executable displaced transactions, and persists validated history and the selected tip through atomic snapshot replacement. `go run ./cmd/brockchain fork-demo` demonstrates reorganization and reopening the saved snapshot. Snapshot paths have one owner process.
 
 **Done when:** A node switches to a valid branch with more accumulated work, computes the correct balances, and recovers consistently after restart.
 
@@ -152,4 +154,4 @@ The genesis authority key can sign a target update bound to a parent block. A mi
 
 ## Next step
 
-Begin stage 4: store competing branches, select the valid tip with the most accumulated work, and persist and restore chain history.
+Begin stage 5: add peer endpoints, transaction and block propagation, missing-parent fetching, and independently validated initial synchronization.

@@ -1,6 +1,6 @@
 # Brockchain
 
-A learning blockchain built in Go. Stage 1 defines the protocol; stage 2 implements offline wallets, canonical genesis/transfer encoding, and deterministic account state. Stage 3 adds offline block assembly, mining, validation, rewards, and replay.
+A learning blockchain built in Go. Stage 1 defines the protocol; stage 2 implements offline wallets, canonical genesis/transfer encoding, and deterministic account state. Stage 3 adds offline block assembly, mining, validation, rewards, and replay. Stage 4 adds competing branches, most-work fork choice, pending-transaction recovery, and disk snapshots.
 
 ## Run the stage-two demo
 
@@ -21,7 +21,25 @@ go run ./cmd/brockchain mine-demo
 
 The demo signs a transfer from Alice to Bob, assembles it into a candidate, and searches for a valid mining nonce. Confirmed balances change when the chain validates and accepts the block. It then rebuilds the chain from genesis and the encoded block. Expected balances are Alice 97, Bob 3, and the miner 50.
 
-The demo uses a single in-memory chain. Branch selection, disk persistence, and networking are later stages.
+The mining demo uses a single in-memory chain. The fork demo below exercises branch selection and disk persistence.
+
+## Reorganize branches and restore from disk
+
+```sh
+go run ./cmd/brockchain fork-demo
+```
+
+The demo creates two valid blocks extending genesis. Alice sends Bob 3 units on branch A and 5 units on branch B, both with nonce zero. It accepts A first, retains A when B has equal work, then extends B. The store switches to B, yielding Alice 95 and Bob 5. The conflicting transfer from A is excluded from the pending pool.
+
+It writes a snapshot after every accepted change and reopens the snapshot to verify the same active tip, balances, and all three blocks. The demo uses a temporary directory that is removed on exit.
+
+The `chain.Store` API supports longer-lived use through `Open(path, genesis)`. The containing directory must exist. `Submit` admits signed pending transactions, `CandidateAt` assembles on a known parent, and `Add` validates and retains a block. `Status`, `Account`, `Block`, and `Pending` expose copies or values for inspection. `NewStore` provides the same behavior in memory.
+
+Blocks are indexed by header hash and parent. Chainwork uses arbitrary-precision integers and the parent branch's target. Equal-work arrivals retain the current tip. When another branch wins, account and difficulty state are reconstructed from that branch, and executable displaced transactions return to the pending pool. Confirmed and conflicting transactions are removed.
+
+Snapshots contain canonical genesis and block bytes as hex, parent-first arrival order, the selected tip, and pending transfers. Loading revalidates all stored blocks, recomputes fork choice, and checks the saved tip. Corrupt history and invalid pending records return errors.
+
+Persistence uses a synced temporary file and atomic rename in the same directory before committing the in-memory change. A store serializes its operations within one process. Each snapshot path requires a single owner process. Whole-history snapshots and replay favor readability for a small learning chain, with storage and recovery costs increasing as history grows. There is no directory fsync or multi-process locking in this version.
 
 ## Create wallets
 
@@ -52,7 +70,7 @@ The command returns JSON with the canonical signed transaction hex and transacti
 Executable entry points live in `cmd/`; implementation packages live in `internal/`, which prevents external projects from importing them.
 
 - `internal/protocol`: canonical genesis, transfer, block, and target-update formats, hashes, and signature verification.
-- `internal/chain`: candidate assembly, nonce search, block validation, reward issuance, and replay.
+- `internal/chain`: candidate assembly, nonce search, block validation, reward issuance, replay, branch tracking, fork choice, pending transactions, and snapshot persistence.
 - `internal/wallet`: random Ed25519 keys, wallet save/load, and signed transfer construction.
 - `internal/state`: balances and next nonces, genesis initialization, independent state copies, and validation-before-mutation transfer execution. State is in memory and not concurrency-safe; a future node must serialize access.
 - `cmd/brockchain`: wallet commands, offline transfer signing, and the account-state demo.
@@ -62,3 +80,5 @@ Executable entry points live in `cmd/`; implementation packages live in `interna
 - [testdata/README.md](testdata/README.md): language-independent fixtures and Python reference verification.
 
 Go tests consume the committed genesis/transfer fixtures independently of the Python reference tool. Chain tests consume the block and authority-update fixtures, and exercise atomic validation, next-block target activation, and replay. Rejection tests cover wrong signatures/chain IDs/nonces, replay, overspending, self-transfers, zero amounts, malformed memos, and overflow; failed execution must leave state unchanged.
+
+Stage-four tests exercise equal-work ties, shorter higher-work branches, restoration of difficulty and rewards, pending-transaction recovery, side-branch retention across restart, snapshot corruption, and failed-write atomicity. Networking and peer synchronization are the next stage.

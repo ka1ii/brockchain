@@ -1,22 +1,27 @@
 package main
 
 import (
+	"brockchain/internal/peer"
 	"brockchain/internal/protocol"
 	"brockchain/internal/state"
 	"brockchain/internal/wallet"
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"os"
 	"sort"
 )
 
 func main() {
+	logger, _ := newLogger(os.Stderr, slog.LevelInfo, "console")
+	slog.SetDefault(logger)
 	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		slog.Error("command failed", "error", err)
 		os.Exit(1)
 	}
 }
@@ -67,6 +72,7 @@ func run(args []string) error {
 		amount := f.Uint64("amount", 0, "base units")
 		nonce := f.Uint64("nonce", 0, "sender's next nonce")
 		memo := f.String("memo", "", "public UTF-8 memo")
+		nodeURL := f.String("node", "", "submit signed transfer to this HTTP(S) node")
 		if e := f.Parse(args[1:]); e != nil {
 			return e
 		}
@@ -97,7 +103,14 @@ func run(args []string) error {
 		if e != nil {
 			return e
 		}
-		return json.NewEncoder(os.Stdout).Encode(map[string]string{"transaction": hex.EncodeToString(raw), "transaction_id": id.String(), "status": "signed offline; not submitted or mined"})
+		status := "signed offline; not submitted or mined"
+		if *nodeURL != "" {
+			if err := peer.SubmitTransaction(context.Background(), *nodeURL, t); err != nil {
+				return err
+			}
+			status = "submitted to node"
+		}
+		return json.NewEncoder(os.Stdout).Encode(map[string]string{"transaction": hex.EncodeToString(raw), "transaction_id": id.String(), "status": status})
 	case "demo":
 		return demo()
 	case "mine-demo":

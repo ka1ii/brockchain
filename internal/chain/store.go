@@ -19,6 +19,8 @@ import (
 
 const MaxPending = 10000
 
+var ErrPersistence = errors.New("chain snapshot persistence failed")
+
 type record struct {
 	raw    []byte
 	parent protocol.Hash
@@ -27,13 +29,14 @@ type record struct {
 
 // Store serializes access within one process. A disk path must have one owner.
 type Store struct {
-	mu      sync.Mutex
-	genesis protocol.Genesis
-	blocks  map[protocol.Hash]record
-	order   []protocol.Hash
-	active  *Chain
-	pending []protocol.Transfer
-	path    string
+	mu            sync.Mutex
+	genesis       protocol.Genesis
+	blocks        map[protocol.Hash]record
+	order         []protocol.Hash
+	active        *Chain
+	pending       []protocol.Transfer
+	path          string
+	pendingUpdate *protocol.TargetUpdate
 }
 
 func NewStore(genesis protocol.Genesis) (*Store, error) {
@@ -135,6 +138,9 @@ func (s *Store) CandidateAt(parent protocol.Hash, miner protocol.Address, update
 	if err != nil {
 		return protocol.Block{}, protocol.Hash{}, err
 	}
+	if update == nil && parent == s.active.tip {
+		update = s.pendingUpdate
+	}
 	b, err := c.Candidate(miner, s.pending, update)
 	return b, c.Target(), err
 }
@@ -154,12 +160,13 @@ func (s *Store) Pending() []protocol.Transfer {
 
 func (s *Store) staged() *Store {
 	next := &Store{
-		genesis: s.genesis,
-		active:  s.active,
-		path:    s.path,
-		blocks:  make(map[protocol.Hash]record, len(s.blocks)),
-		order:   append([]protocol.Hash(nil), s.order...),
-		pending: append([]protocol.Transfer(nil), s.pending...),
+		genesis:       s.genesis,
+		active:        s.active,
+		path:          s.path,
+		blocks:        make(map[protocol.Hash]record, len(s.blocks)),
+		order:         append([]protocol.Hash(nil), s.order...),
+		pending:       append([]protocol.Transfer(nil), s.pending...),
+		pendingUpdate: s.pendingUpdate,
 	}
 	for hash, entry := range s.blocks {
 		next.blocks[hash] = entry
@@ -169,9 +176,10 @@ func (s *Store) staged() *Store {
 
 func (s *Store) commit(next *Store) error {
 	if err := next.persist(); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrPersistence, err)
 	}
 	s.blocks, s.order, s.active, s.pending = next.blocks, next.order, next.active, next.pending
+	s.pendingUpdate = next.pendingUpdate
 	return nil
 }
 
@@ -214,6 +222,7 @@ func (s *Store) Add(block protocol.Block) error {
 			return err
 		}
 		next.active = parent
+		next.pendingUpdate = nil
 		candidates := append([]protocol.Transfer(nil), s.pending...)
 		for _, raw := range oldHistory {
 			b, err := protocol.DecodeBlock(raw)
@@ -318,11 +327,12 @@ func (s *Store) rebuildPending(candidates []protocol.Transfer) error {
 
 // snapshot preserves parent-first arrival order, including tie decisions.
 type snapshot struct {
-	Version int      `json:"version"`
-	Genesis string   `json:"genesis"`
-	Blocks  []string `json:"blocks"`
-	Tip     string   `json:"tip"`
-	Pending []string `json:"pending"`
+	Version      int      `json:"version"`
+	Genesis      string   `json:"genesis"`
+	Blocks       []string `json:"blocks"`
+	Tip          string   `json:"tip"`
+	Pending      []string `json:"pending"`
+	TargetUpdate string   `json:"target_update,omitempty"`
 }
 
 func (s *Store) persist() error {
@@ -343,6 +353,13 @@ func (s *Store) persist() error {
 			return err
 		}
 		data.Pending = append(data.Pending, hex.EncodeToString(raw))
+	}
+	if s.pendingUpdate != nil {
+		raw, err := s.pendingUpdate.MarshalBinary()
+		if err != nil {
+			return err
+		}
+		data.TargetUpdate = hex.EncodeToString(raw)
 	}
 	encoded, err := json.Marshal(data)
 	if err != nil {
@@ -447,6 +464,110 @@ func Open(path string, genesis protocol.Genesis) (*Store, error) {
 		seen[id] = true
 		s.pending = append(s.pending, tx)
 	}
+	if data.TargetUpdate != "" {
+		raw, err := hex.DecodeString(data.TargetUpdate)
+		if err != nil {
+			return nil, err
+		}
+		update, err := protocol.DecodeTargetUpdate(raw)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.active.validateUpdate(&update); err != nil {
+			return nil, err
+		}
+		s.pendingUpdate = &update
+	}
 	s.path = path
 	return s, nil
+}
+
+// Inventory returns a bounded, height-ordered segment of a known branch.
+func (s *Store) Inventory(tip protocol.Hash, start uint64, limit int) ([]protocol.Hash, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if limit < 1 || limit > 128 {
+		return nil, errors.New("inventory limit must be between 1 and 128")
+	}
+	history, err := s.history(tip)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]protocol.Hash, 0, limit)
+	if start == 0 {
+		result = append(result, s.active.ChainID())
+		start++
+	}
+	for start <= uint64(len(history)) && len(result) < limit {
+		block, err := protocol.DecodeBlock(history[start-1])
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, block.Header.Hash())
+		start++
+	}
+	return result, nil
+}
+
+func (s *Store) Known(hash protocol.Hash) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, exists := s.blocks[hash]
+	return exists || hash == s.active.ChainID()
+}
+
+func (s *Store) HasTransfer(id protocol.Hash) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, tx := range s.pending {
+		known, err := tx.ID()
+		if err == nil && known == id {
+			return true
+		}
+	}
+	history, err := s.history(s.active.tip)
+	if err != nil {
+		return false
+	}
+	for _, raw := range history {
+		block, err := protocol.DecodeBlock(raw)
+		if err != nil {
+			return false
+		}
+		for _, tx := range block.Transfers {
+			known, err := tx.ID()
+			if err == nil && known == id {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// PendingUpdate returns a detached copy of the current tip's signed target update.
+func (s *Store) PendingUpdate() *protocol.TargetUpdate {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pendingUpdate == nil {
+		return nil
+	}
+	copy := *s.pendingUpdate
+	return &copy
+}
+
+func (s *Store) SubmitUpdate(update protocol.TargetUpdate) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.active.validateUpdate(&update); err != nil {
+		return err
+	}
+	if s.pendingUpdate != nil {
+		if *s.pendingUpdate == update {
+			return nil
+		}
+		return errors.New("a target update is already pending for this tip")
+	}
+	next := s.staged()
+	next.pendingUpdate = &update
+	return s.commit(next)
 }

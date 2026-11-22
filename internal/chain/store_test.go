@@ -317,3 +317,38 @@ func TestStorePendingPersistenceAndCorruption(t *testing.T) {
 		t.Fatal("accepted duplicate pending record")
 	}
 }
+
+func TestPendingTargetUpdatePersistence(t *testing.T) {
+	v, genesis := loadVectors(t)
+	path := filepath.Join(t.TempDir(), "chain.json")
+	store, err := Open(path, genesis)
+	if err != nil {
+		t.Fatal(err)
+	}
+	update, err := protocol.DecodeTargetUpdate(unhex(t, v.Updates["maximum_target"].Raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SubmitUpdate(update); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path, genesis)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reopened.PendingUpdate() == nil || *reopened.PendingUpdate() != update {
+		t.Fatal("pending target update lost on restart")
+	}
+	b := storeBlock(t, reopened, reopened.Status().Tip, nil, nil, 9)
+	if b.Update == nil || *b.Update != update {
+		t.Fatal("candidate omitted pending update")
+	}
+	addStoreBlock(t, reopened, b)
+	if reopened.PendingUpdate() != nil || reopened.Status().Target != update.NewTarget {
+		t.Fatal("update not activated/cleared")
+	}
+	restarted, err := Open(path, genesis)
+	if err != nil || restarted.PendingUpdate() != nil || restarted.Status() != reopened.Status() {
+		t.Fatal("mined target update recovery failed", err)
+	}
+}

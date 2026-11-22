@@ -2,3 +2,5 @@
 __pycache__/
 *.wallet.json
 /brockchain
+.local/
+/node-data/

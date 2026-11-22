@@ -97,7 +97,10 @@ We will implement the protocol rules ourselves and use standard cryptographic pr
 
 ### 5. Connect nodes and synchronize
 
-- [ ] Add configured peers and HTTP endpoints.
+**Status:** In progress. Persistent `node start` processes poll configured peers, reject mismatched network identities, track online/offline status, and reconnect after peers recover. HTTP transaction and block endpoints and synchronization remain to be built.
+
+- [x] Add configured peers and HTTP status/peer inspection endpoints.
+- [x] Bound peer polling concurrency, response sizes, and request times.
 - [ ] Propagate signed transactions and mined blocks with duplicate suppression.
 - [ ] Fetch missing parent blocks and synchronize from genesis.
 - [ ] Independently validate all received blocks.
@@ -154,4 +157,4 @@ The genesis authority key can sign a target update bound to a parent block. A mi
 
 ## Next step
 
-Begin stage 5: add peer endpoints, transaction and block propagation, missing-parent fetching, and independently validated initial synchronization.
+Continue stage 5 with transaction and block propagation, missing-parent fetching, and independently validated initial synchronization. Peer connectivity and status inspection are implemented.

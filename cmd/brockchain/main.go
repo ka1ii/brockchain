@@ -22,9 +22,11 @@ func main() {
 }
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: brockchain wallet create|address | transfer | demo | mine-demo | fork-demo")
+		return errors.New("usage: brockchain node start | wallet create|address | transfer | demo | mine-demo | fork-demo")
 	}
 	switch args[0] {
+	case "node":
+		return startNode(args[1:])
 	case "wallet":
 		if len(args) < 2 {
 			return errors.New("usage: wallet create|address --file wallet.json")

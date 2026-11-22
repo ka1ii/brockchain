@@ -61,10 +61,13 @@ For candidate blocks and mempool reconstruction, sort candidates by transaction 
 
 ## 9. Peer transport and synchronization
 
-Initial HTTP API uses hex-encoded canonical bytes in JSON envelopes. JSON field order never affects consensus hashes.
+The current peer-only implementation exposes status and peer inspection through `node start`. Transaction, target-update, and block endpoints below describe the upcoming propagation and sync implementation. Configured peers are polled immediately and every five seconds, with three-second timeouts, four concurrent probes, and a 16 KiB status-response limit. Each node checks protocol version and chain ID before recording a successful probe. Addresses are configured explicitly in each direction.
+
+The HTTP API uses hex-encoded canonical bytes in JSON envelopes. JSON field order never affects consensus hashes.
 
 | Endpoint | Contract |
 | --- | --- |
+| `GET /v1/peers` | Configured peers, online status, last successful probe, last error, and last accepted advertised status |
 | `GET /v1/status` | Version, chain ID, active height, tip hash, chainwork (decimal string), active target and update sequence |
 | `POST /v1/transactions` | `{ "transaction": "<hex>" }`; validate and relay a newly admitted transfer |
 | `POST /v1/target-updates` | `{ "update": "<hex>" }`; verify against current tip and relay to miners |

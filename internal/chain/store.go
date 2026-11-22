@@ -60,24 +60,28 @@ func BlockWork(target protocol.Hash) *big.Int {
 }
 
 type Status struct {
-	Tip       protocol.Hash
-	Height    uint64
-	Target    protocol.Hash
-	Chainwork string
-	Blocks    int
-	Pending   int
+	ChainID        protocol.Hash
+	UpdateSequence uint64
+	Tip            protocol.Hash
+	Height         uint64
+	Target         protocol.Hash
+	Chainwork      string
+	Blocks         int
+	Pending        int
 }
 
 func (s *Store) Status() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return Status{
-		Tip:       s.active.tip,
-		Height:    s.active.height,
-		Target:    s.active.target,
-		Chainwork: s.work(s.active.tip).String(),
-		Blocks:    len(s.blocks),
-		Pending:   len(s.pending),
+		ChainID:        s.active.ChainID(),
+		UpdateSequence: s.active.sequence,
+		Tip:            s.active.tip,
+		Height:         s.active.height,
+		Target:         s.active.target,
+		Chainwork:      s.work(s.active.tip).String(),
+		Blocks:         len(s.blocks),
+		Pending:        len(s.pending),
 	}
 }
 

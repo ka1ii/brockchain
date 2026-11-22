@@ -41,6 +41,53 @@ Snapshots contain canonical genesis and block bytes as hex, parent-first arrival
 
 Persistence uses a synced temporary file and atomic rename in the same directory before committing the in-memory change. A store serializes its operations within one process. Each snapshot path requires a single owner process. Whole-history snapshots and replay favor readability for a small learning chain, with storage and recovery costs increasing as history grows. There is no directory fsync or multi-process locking in this version.
 
+## Run two nodes with configured peers
+
+The first part of stage 5 adds persistent HTTP nodes and peer status checks. A peer is online when its most recent status probe succeeds and its protocol version and chain ID match. Each node polls its configured peers immediately and every five seconds, with three-second request timeouts and at most four simultaneous probes.
+
+For a local demonstration, export the public test genesis into a binary file.
+
+```sh
+mkdir -p .local
+python3 - <<'PYGENESIS'
+import json
+from pathlib import Path
+vectors = json.loads(Path("testdata/protocol-v1.json").read_text())
+Path(".local/genesis.bin").write_bytes(
+    bytes.fromhex(vectors["genesis"]["funded"]["configuration_hex"])
+)
+PYGENESIS
+```
+
+This genesis uses published test keys. Use the same genesis file for both nodes. Run these commands in separate terminals, with a separate data directory for each node.
+
+```sh
+go run ./cmd/brockchain node start \
+  --genesis .local/genesis.bin --data .local/node-a \
+  --listen 127.0.0.1:8080 --peer http://127.0.0.1:8081
+```
+
+```sh
+go run ./cmd/brockchain node start \
+  --genesis .local/genesis.bin --data .local/node-b \
+  --listen 127.0.0.1:8081 --peer http://127.0.0.1:8080
+```
+
+Inspect the local chain status and peer probes from a third terminal.
+
+```sh
+curl http://127.0.0.1:8080/v1/status
+curl http://127.0.0.1:8080/v1/peers
+```
+
+Status includes version, chain ID, active height, tip, chainwork as a decimal string, target, and authority-update sequence. Peer inspection includes configured URL, online status, last successful probe time, last error, and the last accepted status response. An offline peer can retain an older response, with its online flag set to false.
+
+Repeat `--peer` to configure more peers, up to 64. Configure each direction explicitly. Peers must be HTTP(S) origins, such as `http://127.0.0.1:8081`. Status responses are limited to 16 KiB, redirects are rejected, and incoming HTTP requests have header and time limits.
+
+Ctrl+C shuts down the server and polling. Restarting the same command restores its snapshot from the persistent data directory. The default listener is loopback, suitable for local processes. Connecting friends across machines requires a reachable listener and configured peer addresses, such as addresses on a shared VPN.
+
+Peer status is an untrusted advertisement used for connectivity checks. Chain-ID matching checks network compatibility. Advertised height, target, and work never update the local chain. Transaction propagation, block exchange, automatic discovery, and synchronization remain upcoming stage-five work.
+
 ## Create wallets
 
 ```sh
@@ -73,7 +120,8 @@ Executable entry points live in `cmd/`; implementation packages live in `interna
 - `internal/chain`: candidate assembly, nonce search, block validation, reward issuance, replay, branch tracking, fork choice, pending transactions, and snapshot persistence.
 - `internal/wallet`: random Ed25519 keys, wallet save/load, and signed transfer construction.
 - `internal/state`: balances and next nonces, genesis initialization, independent state copies, and validation-before-mutation transfer execution. State is in memory and not concurrency-safe; a future node must serialize access.
-- `cmd/brockchain`: wallet commands, offline transfer signing, and the account-state demo.
+- `internal/peer`: configured peer polling, network-identity checks, and HTTP inspection endpoints.
+- `cmd/brockchain`: wallet commands, offline demos, and the persistent node service.
 - [protocol.md](protocol.md): byte formats, cryptography, and genesis identity.
 - [NODE_DESIGN.md](NODE_DESIGN.md): execution and consensus design.
 - [ROADMAP.md](ROADMAP.md): completed and upcoming stages.
@@ -81,4 +129,4 @@ Executable entry points live in `cmd/`; implementation packages live in `interna
 
 Go tests consume the committed genesis/transfer fixtures independently of the Python reference tool. Chain tests consume the block and authority-update fixtures, and exercise atomic validation, next-block target activation, and replay. Rejection tests cover wrong signatures/chain IDs/nonces, replay, overspending, self-transfers, zero amounts, malformed memos, and overflow; failed execution must leave state unchanged.
 
-Stage-four tests exercise equal-work ties, shorter higher-work branches, restoration of difficulty and rewards, pending-transaction recovery, side-branch retention across restart, snapshot corruption, and failed-write atomicity. Networking and peer synchronization are the next stage.
+Stage-four tests exercise equal-work ties, shorter higher-work branches, restoration of difficulty and rewards, pending-transaction recovery, side-branch retention across restart, snapshot corruption, and failed-write atomicity. Peer connectivity is implemented. Transaction and block propagation and chain synchronization remain in stage 5.

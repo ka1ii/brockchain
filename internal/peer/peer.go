@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -41,23 +42,38 @@ type Peer struct {
 }
 
 type Node struct {
-	store   *chain.Store
-	chainID protocol.Hash
-	client  *http.Client
-	mu      sync.Mutex
-	peers   map[string]Peer
+	logger         *slog.Logger
+	store          *chain.Store
+	chainID        protocol.Hash
+	client         *http.Client
+	mu             sync.Mutex
+	peers          map[string]Peer
+	operations     sync.Mutex
+	syncMu         sync.Mutex
+	progress       map[string]syncProgress
+	pendingOffsets map[string]int
+	outbound       chan announcement
+	wake           chan struct{}
+	orphans        map[protocol.Hash]protocol.Block
 }
 
-func New(store *chain.Store, configured []string) (*Node, error) {
+func New(store *chain.Store, configured []string, options ...Option) (*Node, error) {
 	if len(configured) > MaxPeers {
 		return nil, errors.New("too many configured peers")
 	}
 	n := &Node{
-		store: store, chainID: store.Status().ChainID, peers: make(map[string]Peer),
+		logger: slog.Default(),
+		store:  store, chainID: store.Status().ChainID, peers: make(map[string]Peer),
+		progress: make(map[string]syncProgress), pendingOffsets: make(map[string]int),
+		outbound: make(chan announcement, 128), wake: make(chan struct{}, 1),
+		orphans: make(map[protocol.Hash]protocol.Block),
 		client: &http.Client{
 			Timeout:       3 * time.Second,
 			CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return errors.New("peer redirects are unsupported") },
 		},
+	}
+	for _, option := range options {
+		option(n)
 	}
 	for _, address := range configured {
 		canonical, err := normalize(address)
@@ -116,7 +132,8 @@ func (n *Node) Handler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(n.Peers())
 	})
-	return mux
+	n.addRoutes(mux)
+	return n.logRequests(mux)
 }
 
 func (n *Node) fetch(ctx context.Context, address string) (*Status, error) {
@@ -177,10 +194,20 @@ func (n *Node) Poll(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			}
+			n.logger.Debug("probing peer", "peer", address)
 			status, err := n.fetch(ctx, address)
+			var syncErr error
+			if err == nil {
+				syncErr = n.syncTo(ctx, address, status.Tip)
+				if syncErr == nil && n.store.Known(mustHash(status.Tip)) {
+					syncErr = n.syncPending(ctx, address)
+					n.recoverOrphans(ctx, address)
+				}
+			}
 			n.mu.Lock()
 			defer n.mu.Unlock()
 			p := n.peers[address]
+			previousOnline, previousError := p.Online, p.LastError
 			p.Online = err == nil
 			if err != nil {
 				p.LastError = err.Error()
@@ -188,14 +215,33 @@ func (n *Node) Poll(ctx context.Context) {
 				p.LastSeen = time.Now().UTC()
 				p.LastError = ""
 				p.Remote = status
+				if syncErr != nil {
+					p.LastError = syncErr.Error()
+				}
 			}
 			n.peers[address] = p
+			if ctx.Err() == nil {
+				switch {
+				case err != nil && (previousOnline || previousError != p.LastError):
+					n.logger.Warn("peer unavailable", "peer", address, "error", err)
+				case err == nil && !previousOnline:
+					n.logger.Info("peer connected", "peer", address, "height", status.Height, "tip", status.Tip)
+				}
+				if syncErr != nil && previousError != p.LastError {
+					n.logger.Warn("peer synchronization failed", "peer", address, "error", syncErr)
+				} else if err == nil && syncErr == nil {
+					n.logger.Debug("peer probe completed", "peer", address, "height", status.Height, "tip", status.Tip)
+				}
+			}
 		}(p.URL)
 	}
 	wg.Wait()
 }
 
 func (n *Node) Run(ctx context.Context) {
+	relayDone := make(chan struct{})
+	go func() { defer close(relayDone); n.relay(ctx) }()
+	defer func() { <-relayDone }()
 	n.Poll(ctx)
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
@@ -204,6 +250,8 @@ func (n *Node) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			n.Poll(ctx)
+		case <-n.wake:
 			n.Poll(ctx)
 		}
 	}

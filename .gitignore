@@ -4,3 +4,4 @@ __pycache__/
 /brockchain
 .local/
 /node-data/
+.DS_Store

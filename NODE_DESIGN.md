@@ -61,7 +61,7 @@ For candidate blocks and mempool reconstruction, sort candidates by transaction 
 
 ## 9. Peer transport and synchronization
 
-The current peer-only implementation exposes status and peer inspection through `node start`. Transaction, target-update, and block endpoints below describe the upcoming propagation and sync implementation. Configured peers are polled immediately and every five seconds, with three-second timeouts, four concurrent probes, and a 16 KiB status-response limit. Each node checks protocol version and chain ID before recording a successful probe. Addresses are configured explicitly in each direction.
+The HTTP node service implements peer inspection, signed transaction and block relay, pending authority updates, and validated history synchronization. Peers are polled immediately and every five seconds, with three-second request timeouts, four concurrent probes, and a 16 KiB status-response limit. Each node checks version and chain ID before syncing. Addresses are configured explicitly in each direction.
 
 The HTTP API uses hex-encoded canonical bytes in JSON envelopes. JSON field order never affects consensus hashes.
 
@@ -72,17 +72,24 @@ The HTTP API uses hex-encoded canonical bytes in JSON envelopes. JSON field orde
 | `POST /v1/transactions` | `{ "transaction": "<hex>" }`; validate and relay a newly admitted transfer |
 | `POST /v1/target-updates` | `{ "update": "<hex>" }`; verify against current tip and relay to miners |
 | `POST /v1/blocks` | `{ "block": "<hex>" }`; validate known-parent blocks and relay newly accepted blocks |
+| `GET /v1/accounts/{address}` | Active balance and next nonce as decimal strings |
+| `GET /v1/chain?tip={hash}&start={height}&limit={count}` | Up to 128 height-ordered hashes from a known branch |
+| `GET /v1/pending?offset={offset}` | Up to 128 pending transfers, continuation offset, and pending authority update |
 | `GET /v1/blocks/{hash}` | `{ "block": "<hex>" }` for a stored block; 404 if absent |
 
-Use 200 for successful reads, 202 for admitted submissions, 400 for malformed or invalid data, 409 for an unknown parent, and 404 for missing resources. Duplicate known submissions return 200 without relaying again. Target updates for a different parent return 409; each node retains at most one pending valid update for its current tip, keeping first seen, and clears it when the tip changes. Miners may include it in a candidate block. No authority private key is exposed through HTTP. Peer URLs are configured locally; bootstrap peers are ordinary untrusted peers.
+Use 200 for successful reads, 202 for admitted submissions, 400 for malformed or invalid data, 409 for an unknown parent or stale update, 413 for an oversized body, 500 for a snapshot persistence failure, and 404 for missing resources. Duplicate known submissions return 200 without relaying again. Target updates for a different parent return 409; each node retains at most one pending valid update for its current tip, keeping first seen, and clears it when the tip changes. Miners may include it in a candidate block. No authority private key is exposed through HTTP. Peer URLs are configured locally; bootstrap peers are ordinary untrusted peers.
 
-Check chain ID before syncing. Query peer status, fetch its tip and missing ancestors by hash until reaching known history, then validate forward. Never trust claimed height, chainwork, target, or balances; derive these by validation and replay. Unknown-parent announcements trigger ancestor fetching; the sender can resubmit afterward. Poll peer status periodically to recover from missed announcements. Genesis configuration is shared separately, not downloaded as a normal block.
+Check chain ID before syncing. Query a peer's tip, fetch a bounded hash inventory for that immutable branch, and download missing blocks. Verify the returned hash, height, and parent linkage, then validate through `Store.Add` in forward order. Compute target, chainwork, and state locally. Resume after each batch from a validated prefix; a changed remote branch is checked against that prefix before continuation. Status fields are advertisements and cannot directly change local fork choice.
+
+Unknown-parent announcements enter a bounded 64-block pending buffer and trigger fetching from configured peers. Retry acceptance after ancestors are known. New accepted blocks, transfers, and updates are placed in a bounded relay queue, with duplicate suppression. Periodic history and pending-pool reconciliation repairs missed broadcasts. Conflicting first-seen transfers can differ between peers until block execution resolves their nonce.
+
+Nodes may mine when a reward address is configured. Candidate searches use the active parent target and pending transactions/update. A changed tip cancels a search. The default three-second pause between searches is local policy, configurable to zero. Successfully mined blocks pass the same acceptance and relay path as received blocks.
 
 Local limits: 1 MiB HTTP bodies (the maximum block is 436,353 binary bytes, or 872,706 hex characters before its JSON envelope), request timeouts, bounded concurrent fetches, and at most 1,000 downloaded ancestors per sync batch. Continue subsequent batches for longer chains. Never discard validated competing branches merely because an equal-work tip was retained. These are resource policies, not validity rules.
 
 ## 10. Persistence and inspection
 
-Persist canonical genesis configuration and accepted block bytes, including side branches, plus the chosen active tip. On restart, verify genesis identity and replay stored history through the same validation code. Reject corrupt records rather than silently trusting cached state. Wallet storage is separate from chain storage.
+Persist canonical genesis configuration and accepted block bytes, including side branches, plus the chosen active tip, pending transfers, and any signed target update for that tip. The optional snapshot `target_update` field preserves compatibility with older snapshots that omit it. On restart, verify genesis identity and replay stored history through the same validation code. Reject corrupt records rather than silently trusting cached state. Wallet storage is separate from chain storage.
 
 CLI inspection must expose chain ID, active height, tip hash, account balance and next nonce, peers, active target, update sequence, chainwork, and known competing tips. Show transaction confirmation relative to the active branch.
 

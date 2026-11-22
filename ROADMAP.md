@@ -97,15 +97,15 @@ We will implement the protocol rules ourselves and use standard cryptographic pr
 
 ### 5. Connect nodes and synchronize
 
-**Status:** In progress. Persistent `node start` processes poll configured peers, reject mismatched network identities, track online/offline status, and reconnect after peers recover. HTTP transaction and block endpoints and synchronization remain to be built.
+**Status:** Complete. Running nodes relay signed transfers, blocks, and authority updates, fetch missing ancestors, and synchronize bounded batches through the same independent block-validation code. Mining is opt-in through `--miner`, with a configurable local pause between candidates. Cross-node payment, fresh-node catch-up, restart, and partition-convergence checks pass.
 
 - [x] Add configured peers and HTTP status/peer inspection endpoints.
 - [x] Bound peer polling concurrency, response sizes, and request times.
-- [ ] Propagate signed transactions and mined blocks with duplicate suppression.
-- [ ] Fetch missing parent blocks and synchronize from genesis.
-- [ ] Independently validate all received blocks.
-- [ ] Set basic request and message-size limits.
-- [ ] Document how friends connect through a shared VPN or reachable host.
+- [x] Propagate signed transactions and mined blocks with duplicate suppression.
+- [x] Fetch missing parent blocks and synchronize from genesis.
+- [x] Independently validate all received blocks.
+- [x] Set basic request and message-size limits.
+- [x] Document how friends connect through a shared VPN or reachable host.
 
 **Done when:** A transaction submitted to node A is mined by node B, both converge, and a fresh node C catches up from a peer.
 
@@ -157,4 +157,4 @@ The genesis authority key can sign a target update bound to a parent block. A mi
 
 ## Next step
 
-Continue stage 5 with transaction and block propagation, missing-parent fetching, and independently validated initial synchronization. Peer connectivity and status inspection are implemented.
+Begin stage 6: package the friend-facing workflow and a repeatable three-node partition demo. Browser WASM mining and faster startup through authenticated state snapshots remain separate design work.

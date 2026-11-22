@@ -43,7 +43,7 @@ Persistence uses a synced temporary file and atomic rename in the same directory
 
 ## Run two nodes with configured peers
 
-The first part of stage 5 adds persistent HTTP nodes and peer status checks. A peer is online when its most recent status probe succeeds and its protocol version and chain ID match. Each node polls its configured peers immediately and every five seconds, with three-second request timeouts and at most four simultaneous probes.
+Stage 5 adds persistent HTTP nodes, peer checks, transaction and block propagation, and independently validated synchronization. A peer is online when its most recent status probe succeeds and its protocol version and chain ID match. Each node polls its configured peers immediately and every five seconds, with three-second request timeouts and at most four simultaneous probes. New blocks and transactions are also announced between polls. Status probes trigger validated block synchronization and pending-pool reconciliation.
 
 For a local demonstration, export the public test genesis into a binary file.
 
@@ -86,7 +86,97 @@ Repeat `--peer` to configure more peers, up to 64. Configure each direction expl
 
 Ctrl+C shuts down the server and polling. Restarting the same command restores its snapshot from the persistent data directory. The default listener is loopback, suitable for local processes. Connecting friends across machines requires a reachable listener and configured peer addresses, such as addresses on a shared VPN.
 
-Peer status is an untrusted advertisement used for connectivity checks. Chain-ID matching checks network compatibility. Advertised height, target, and work never update the local chain. Transaction propagation, block exchange, automatic discovery, and synchronization remain upcoming stage-five work.
+Peer status is an untrusted advertisement. Nodes request blocks by hash, validate ancestry, signatures, execution, and proof of work, and compute chainwork locally before switching history. Sync processes at most 1,000 blocks per batch and continues from the validated prefix. Missing-parent announcements schedule ancestor fetching. Automatic peer discovery remains deferred.
+
+## Enable mining on a running node
+
+Restart both node processes after updating the code. Create a wallet to receive mining rewards once.
+
+```sh
+go run ./cmd/brockchain wallet create --file .local/miner.wallet.json
+```
+
+Restart node B with its reward address. Keep node A running with its earlier command.
+
+```sh
+go run ./cmd/brockchain node start \
+  --genesis .local/genesis.bin --data .local/node-b \
+  --listen 127.0.0.1:8081 --peer http://127.0.0.1:8080 \
+  --miner "$(go run ./cmd/brockchain wallet address --file .local/miner.wallet.json)" \
+  --mine-interval 3s
+```
+
+Mining is enabled by `--miner`. Each accepted block creates the fixed 50-unit reward. The default three-second interval is a local pause before each candidate search, chosen to keep the demo chain manageable. It is configurable down to zero and does not impose a consensus block interval. Hash searching itself runs until success, cancellation, or nonce exhaustion. A changed tip cancels stale searches, and accepted blocks are announced to peers.
+
+Both nodes' heights should now increase. Use `--miner` on both processes to let them compete.
+
+## Send a payment through the network
+
+After A has received B's reward blocks, create a recipient wallet and obtain the sender's current nonce.
+
+```sh
+RECIPIENT="$(go run ./cmd/brockchain wallet create --file .local/recipient.wallet.json)"
+MINER_ADDRESS="$(go run ./cmd/brockchain wallet address --file .local/miner.wallet.json)"
+CHAIN_ID="$(curl -fsS http://127.0.0.1:8080/v1/status | python3 -c 'import json,sys; print(json.load(sys.stdin)["chain_id"])')"
+NONCE="$(curl -fsS "http://127.0.0.1:8080/v1/accounts/$MINER_ADDRESS" | python3 -c 'import json,sys; print(json.load(sys.stdin)["next_nonce"])')"
+
+go run ./cmd/brockchain transfer \
+  --wallet .local/miner.wallet.json --chain "$CHAIN_ID" \
+  --to "$RECIPIENT" --amount 3 --nonce "$NONCE" \
+  --memo "Hello from node A" --node http://127.0.0.1:8080
+
+curl "http://127.0.0.1:8080/v1/accounts/$RECIPIENT"
+curl "http://127.0.0.1:8081/v1/accounts/$RECIPIENT"
+```
+
+The CLI signs locally and submits to A. A validates and relays the transfer, B mines it, and A independently validates the block. Account responses contain decimal-string balances and next nonces. A successful submission means pending acceptance; inspect account state after a block is accepted to see the transfer's effect.
+
+A fresh node can join with a new data directory and an existing node as its peer. It downloads and validates historical blocks from genesis, then follows new announcements. This version uses full historical execution. Browser WASM execution, state snapshots, and light-client synchronization remain future work.
+
+## Log levels
+
+Node events use Go's structured `log/slog` logger. Logs include timestamps, severity, and the configured node address, and are written to stderr. The default minimum level is `info`, with `console` formatting through `tint`.
+
+Console output uses short timestamps, aligned severity labels (`DBG`, `INF`, `WRN`, `ERR`), rounded durations, and abbreviated hex identifiers. Terminal output includes colors. Redirection disables colors automatically, and `NO_COLOR=1` or `TERM=dumb` also disables them.
+
+Use `--log-format text` for the original key-value format or `--log-format json` for JSON records. Both preserve full identifiers and exact duration values. Format and level are independent, so `--log-format json --log-level debug` enables detailed structured logging.
+
+Append `--log-level debug` to your existing `node start` command for detailed tracing. Accepted levels are `debug`, `info`, `warn`, and `error`, with case-insensitive parsing.
+
+| Level | Events |
+| --- | --- |
+| DEBUG | Peer probes, HTTP requests, relays, duplicate suppression, block fetches, candidate assembly, and canceled stale mining |
+| INFO | Chain loading, node startup/shutdown, peer connections, accepted transactions, chain advancement/reorganization, mining results, and sync progress |
+| WARN | Peer failures, synchronization failures, rejected inputs, and a full relay queue |
+| ERROR | Persistence failures, fatal mining failures, server errors, and command failures |
+
+Each level includes events of greater severity. For example, `warn` includes warnings and errors. Repeated healthy probes are debug events, and unchanged peer failures avoid repeating warnings on every poll. Structured fields include transaction/block hashes, heights, chainwork, pending counts, peer addresses, durations, and errors. Transaction memo contents and private keys are excluded.
+
+An illustrative entry is:
+
+```text
+11:17:06.766 INF block mined node=127.0.0.1:8081 height=30 block=00006d5e3346…2dbd8f nonce=11653 transactions=0 duration=8.1ms
+```
+
+Logs preserve stdout for CLI results such as wallet addresses and signed-transaction JSON. Restart running node processes after updating the code to use the new logging options.
+
+## HTTP endpoints
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /v1/status` | Local validated chain status |
+| `GET /v1/peers` | Configured peers and their last advertised status |
+| `GET /v1/accounts/{address}` | Active balance and next nonce |
+| `POST /v1/transactions` | Submit or relay `{"transaction":"<canonical hex>"}` |
+| `POST /v1/blocks` | Submit or relay `{"block":"<canonical hex>"}` |
+| `POST /v1/target-updates` | Submit `{"update":"<signed authority update hex>"}` |
+| `GET /v1/blocks/{hash}` | Fetch a known block |
+| `GET /v1/chain?tip={hash}&start={height}&limit={count}` | Up to 128 hashes in a specific branch |
+| `GET /v1/pending?offset={offset}` | Up to 128 pending transfers, next offset, and any pending target update |
+
+Submissions return 202 for new acceptance, 200 for duplicates, 400 for invalid inputs, 409 for missing parents or stale target updates, 413 for oversized bodies, and 500 for snapshot write failures. Incoming bodies and block responses are bounded to 1 MiB. Broadcasts use a bounded queue, and periodic reconciliation recovers announcements missed while peers were offline.
+
+Pending authority updates are verified against the genesis authority key and current parent, relayed, and saved in snapshots. Miners include an accepted update in a candidate. The carrying block uses the old target; its children use the new target. A tip change clears a pending update tied to the previous parent.
 
 ## Create wallets
 
@@ -110,7 +200,7 @@ go run ./cmd/brockchain transfer \
   --amount 3 --nonce 0 --memo "Thanks for lunch!"
 ```
 
-The command returns JSON with the canonical signed transaction hex and transaction ID. It does not submit, mine, or confirm it. The nonce must match the sender's next account nonce when executed; an offline wallet cannot check current balances or nonces. A deployed genesis file and network are not created yet.
+The command returns JSON with the canonical signed transaction hex and transaction ID. Add `--node http://127.0.0.1:8080` to submit it; omission keeps signing offline. The nonce must match the sender's next account nonce when executed; an offline wallet cannot check current balances or nonces. A deployed genesis file and network are not created yet.
 
 ## Packages and specification
 
@@ -129,4 +219,4 @@ Executable entry points live in `cmd/`; implementation packages live in `interna
 
 Go tests consume the committed genesis/transfer fixtures independently of the Python reference tool. Chain tests consume the block and authority-update fixtures, and exercise atomic validation, next-block target activation, and replay. Rejection tests cover wrong signatures/chain IDs/nonces, replay, overspending, self-transfers, zero amounts, malformed memos, and overflow; failed execution must leave state unchanged.
 
-Stage-four tests exercise equal-work ties, shorter higher-work branches, restoration of difficulty and rewards, pending-transaction recovery, side-branch retention across restart, snapshot corruption, and failed-write atomicity. Peer connectivity is implemented. Transaction and block propagation and chain synchronization remain in stage 5.
+Stage-four tests exercise equal-work ties, shorter higher-work branches, restoration of difficulty and rewards, pending-transaction recovery, side-branch retention across restart, snapshot corruption, and failed-write atomicity. Stage-five tests exercise cross-node payments, fresh-node sync, missing ancestors, partition recovery, authority updates, duplicate suppression, bounded sync batches, oversized messages, and miner cancellation.
